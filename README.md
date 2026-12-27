@@ -52,3 +52,7 @@ Needs PowerShell 7, [llvm-mingw](https://github.com/mstorsjo/llvm-mingw/releases
 
 `src/engine.c` measures, `src/judge.c` decides (no networking, so it is fully tested), `src/main.c` is the window.
 `build\cli.exe example.com` runs the same engine in a terminal.
+
+## Licence
+
+[MIT](LICENSE): use it, change it and share it, as long as you keep the copyright notice.
