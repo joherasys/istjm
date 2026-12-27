@@ -1,0 +1,24 @@
+#include <windows.h>
+#include "version.h"
+1 ICON "istjm.ico"
+CREATEPROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST "app.manifest"
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION APP_VERSION_NUMBERS
+PRODUCTVERSION APP_VERSION_NUMBERS
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "FileDescription", "ISTJM - is a site blocked, or just down?"
+      VALUE "FileVersion", APP_VERSION
+      VALUE "ProductName", "ISTJM"
+      VALUE "ProductVersion", APP_VERSION
+      VALUE "OriginalFilename", "istjm.exe"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0409, 1200
+  END
+END
