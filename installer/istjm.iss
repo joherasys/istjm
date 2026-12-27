@@ -25,6 +25,7 @@ Name: desktopicon; Description: "Put an icon on the desktop"
 
 [Files]
 Source: "..\build\istjm.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\ISTJM"; Filename: "{app}\istjm.exe"
