@@ -14,7 +14,7 @@ $env:PATH = "$bin;$env:PATH"
 New-Item -ItemType Directory -Force build | Out-Null
 
 $flags = '-std=c17', '-O2', '-Wall', '-Wextra', '-Werror', '-municode', '-DUNICODE', '-D_UNICODE', '-D_WIN32_WINNT=0x0A00', '-DWINVER=0x0A00', '-DNTDDI_VERSION=0x0A000008'
-$libs = '-lwinhttp', '-lws2_32', '-liphlpapi', '-lnormaliz'
+$libs = '-lwinhttp', '-lws2_32', '-liphlpapi', '-lnormaliz', '-lcrypt32'
 $engine = 'src/engine.c', 'src/judge.c', 'src/json.c'
 
 & (Join-Path $bin 'x86_64-w64-mingw32-windres.exe') -I src src/app.rc -o build/app.o

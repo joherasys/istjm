@@ -17,14 +17,17 @@
 #define WATCH_EVERY_MS (5 * 60 * 1000)
 #define CONFIRM_AFTER_MS 15000
 
-enum { ID_TARGET = 100, ID_CHECK, ID_WATCH, ID_REMOVE, ID_STEPS, ID_WATCHES, ID_OPEN_APP, ID_EXIT };
-enum { WM_STEP = WM_APP + 1, WM_ANSWER, WM_WATCHED, WM_NETWORK, WM_TRAY };
+enum { ID_TARGET = 100, ID_CHECK, ID_WATCH, ID_REMOVE, ID_STEPS, ID_WATCHES, ID_OPEN_APP, ID_EXIT, ID_FOUND };
+enum { WM_STEP = WM_APP + 1, WM_ANSWER, WM_WATCHED, WM_NETWORK, WM_FOUND, WM_TRAY };
+enum { TIMER_WATCH = 1, TIMER_TYPING };
+#define TYPING_PAUSE_MS 800
 
 typedef struct { int id; StepState state; wchar_t name[160], detail[160]; } StepMessage;
 typedef struct { Target target; Answer answer; } Job;
+typedef struct { Target target; unsigned number; char text[600]; } Lookup;
 typedef struct { wchar_t name[300]; Target target; Verdict known; int has_known; ULONGLONG due; } Watch;
 
-static HWND window, where_label, prompt_label, target_box, check_button, title_label, why_label, steps_list,
+static HWND window, where_label, prompt_label, target_box, check_button, found_box, title_label, why_label, steps_list,
             watch_button, watch_label, watch_list, remove_button;
 static HFONT font, big_font;
 static HBRUSH band_brush;
@@ -36,6 +39,8 @@ static Watch watches[MAX_WATCH];
 static int watch_count;
 static Target last_target;
 static int have_target;
+static Target looked_up;            /* what found_box is about */
+static unsigned lookup_number;      /* so that a slow, older lookup cannot replace a newer one */
 
 static int px(int value) { return MulDiv(value, (int)dpi, 96); }
 static void widen(const char *from, wchar_t *to, int size) {
@@ -90,6 +95,13 @@ static DWORD WINAPI network_thread(void *unused) {
     char *text = calloc(1, 200);
     if (text) engine_network(text, 200);
     if (text && !PostMessageW(window, WM_NETWORK, 0, (LPARAM)text)) free(text);
+    return 0;
+}
+
+static DWORD WINAPI lookup_thread(void *data) {
+    Lookup *l = data;
+    engine_identify(&l->target, l->text, sizeof l->text);
+    if (!PostMessageW(window, WM_FOUND, 0, (LPARAM)l)) free(l);
     return 0;
 }
 
@@ -250,6 +262,27 @@ static void run_watches(void) {
 
 /* ---------- a check started by the user ---------- */
 
+/* Finds the IP address of the typed site, or the name behind the typed IP. */
+static void begin_lookup(void) {
+    wchar_t text[2048];
+    Target t;
+    KillTimer(window, TIMER_TYPING);
+    GetWindowTextW(target_box, text, 2048);
+    if (parse_target(text, &t)) {   /* not a complete address yet */
+        lookup_number++;
+        looked_up.host[0] = 0;
+        SetWindowTextW(found_box, L"");
+        return;
+    }
+    if (!strcmp(t.host, looked_up.host)) return;
+    Lookup *l = calloc(1, sizeof *l);
+    if (!l) return;
+    l->target = looked_up = t;
+    l->number = ++lookup_number;
+    SetWindowTextW(found_box, t.is_ip ? L"Finding the name behind this IP\x2026" : L"Finding its IP address\x2026");
+    if (!start_thread(lookup_thread, l)) free(l);
+}
+
 static void begin_check(void) {
     wchar_t text[2048], message[200];
     Target t;
@@ -262,6 +295,7 @@ static void begin_check(void) {
         SetFocus(target_box);
         return;
     }
+    begin_lookup();
     Job *job = calloc(1, sizeof *job);
     if (!job) return;
     job->target = last_target = t;
@@ -351,7 +385,8 @@ static void layout(void) {
     MoveWindow(where_label, m, y, w, px(20), TRUE);                                    y += px(28);
     MoveWindow(prompt_label, m, y, w, px(20), TRUE);                                   y += px(22);
     MoveWindow(target_box, m, y, w - button - px(8), row, TRUE);
-    MoveWindow(check_button, m + w - button, y, button, row, TRUE);                    y += row + px(12);
+    MoveWindow(check_button, m + w - button, y, button, row, TRUE);                    y += row + px(6);
+    MoveWindow(found_box, m, y, w, px(58), TRUE);                                      y += px(64);
     SetRect(&band, m, y, m + w, y + px(136));
     MoveWindow(title_label, m + px(14), y + px(10), w - px(28), px(30), TRUE);
     MoveWindow(why_label, m + px(14), y + px(44), w - px(28), px(84), TRUE);           y += px(148);
@@ -379,11 +414,12 @@ static void create_controls(void) {
     SendMessageW(target_box, EM_LIMITTEXT, 2000, 0);
     SendMessageW(target_box, EM_SETCUEBANNER, TRUE, (LPARAM)L"example.com or 1.2.3.4");
     check_button = make(L"BUTTON", L"&Check", BS_DEFPUSHBUTTON | WS_TABSTOP, 0, ID_CHECK);
+    found_box = make(L"EDIT", L"", ES_MULTILINE | ES_READONLY | ES_AUTOHSCROLL, 0, ID_FOUND);   /* text can be copied */
     title_label = make(L"STATIC", L"Is it blocked, or just down?", SS_ENDELLIPSIS | SS_NOPREFIX, 0, 0);
     why_label = make(L"STATIC", L"Type a site above and press Check. You will see whether your provider blocks it, "
                                 L"it is not allowed in your country, or it is down for everyone.", SS_NOPREFIX, 0, 0);
     steps_list = make_list(ID_STEPS, STEPS);
-    watch_label = make(L"STATIC", L"Watched sites (every 5 minutes)", SS_ENDELLIPSIS, 0, 0);
+    watch_label = make(L"STATIC", L"Watched sites (every 5 min while open)", SS_ENDELLIPSIS, 0, 0);
     watch_button = make(L"BUTTON", L"&Watch this site", WS_TABSTOP | WS_DISABLED, 0, ID_WATCH);
     remove_button = make(L"BUTTON", L"&Remove", WS_TABSTOP | WS_DISABLED, 0, ID_REMOVE);
     watch_list = make_list(ID_WATCHES, WATCHES);
@@ -396,7 +432,7 @@ static void tray_menu(void) {
     POINT at;
     HMENU menu = CreatePopupMenu();
     AppendMenuW(menu, MF_STRING, ID_OPEN_APP, L"Open ISTJM");
-    AppendMenuW(menu, MF_STRING, ID_EXIT, L"Exit and stop watching");
+    AppendMenuW(menu, MF_STRING, ID_EXIT, L"Exit");
     SetMenuDefaultItem(menu, ID_OPEN_APP, FALSE);
     GetCursorPos(&at);
     SetForegroundWindow(window);
@@ -416,7 +452,6 @@ static void remove_watch(void) {
 }
 
 static LRESULT CALLBACK window_proc(HWND h, UINT message, WPARAM wp, LPARAM lp) {
-    static int told_about_tray;
     if (message == show_message && message) { show_window(); return 0; }
     if (message == taskbar_message && message) { add_tray_icon(); return 0; }   /* Explorer restarted */
     switch (message) {
@@ -427,13 +462,13 @@ static LRESULT CALLBACK window_proc(HWND h, UINT message, WPARAM wp, LPARAM lp) 
         add_tray_icon();
         load_watches();
         start_thread(network_thread, NULL);
-        SetTimer(h, 1, 5000, NULL);
+        SetTimer(h, TIMER_WATCH, 5000, NULL);
         return 0;
-    case WM_TIMER: run_watches(); return 0;
+    case WM_TIMER: if (wp == TIMER_TYPING) begin_lookup(); else run_watches(); return 0;
     case WM_SIZE: if (wp != SIZE_MINIMIZED) layout(); return 0;
     case WM_GETMINMAXINFO:
         ((MINMAXINFO *)lp)->ptMinTrackSize.x = px(560);
-        ((MINMAXINFO *)lp)->ptMinTrackSize.y = px(620);
+        ((MINMAXINFO *)lp)->ptMinTrackSize.y = px(660);
         return 0;
     case WM_DPICHANGED: {
         const RECT *r = (const RECT *)lp;
@@ -461,6 +496,7 @@ static LRESULT CALLBACK window_proc(HWND h, UINT message, WPARAM wp, LPARAM lp) 
         return (LRESULT)GetSysColorBrush(COLOR_WINDOW);
     case WM_COMMAND:
         switch (LOWORD(wp)) {
+        case ID_TARGET: if (HIWORD(wp) == EN_CHANGE) SetTimer(h, TIMER_TYPING, TYPING_PAUSE_MS, NULL); break;
         case ID_CHECK: case IDOK: begin_check(); break;
         case ID_WATCH: if (have_target) { add_watch(&last_target); save_watches(); update_watch_controls(); run_watches(); } break;
         case ID_REMOVE: remove_watch(); break;
@@ -483,16 +519,19 @@ static LRESULT CALLBACK window_proc(HWND h, UINT message, WPARAM wp, LPARAM lp) 
         SetWindowTextW(where_label, text);
         return 0;
     }
+    case WM_FOUND: {
+        Lookup *l = (Lookup *)lp;
+        wchar_t text[600];
+        widen(l->text, text, 600);
+        if (l->number == lookup_number) SetWindowTextW(found_box, text);
+        free(l);
+        return 0;
+    }
     case WM_TRAY:
         if (LOWORD(lp) == WM_LBUTTONUP || LOWORD(lp) == NIN_BALLOONUSERCLICK) show_window();
         else if (LOWORD(lp) == WM_RBUTTONUP) tray_menu();
         return 0;
     case WM_ACTIVATE: if (LOWORD(wp) && !GetFocus()) SetFocus(target_box); return DefWindowProcW(h, message, wp, lp);
-    case WM_CLOSE:
-        if (!watch_count) { DestroyWindow(h); return 0; }
-        ShowWindow(h, SW_HIDE);
-        if (!told_about_tray++) notify(L"Still watching your sites", L"ISTJM keeps running here. Right-click its icon to exit.");
-        return 0;
     case WM_DESTROY: {
         NOTIFYICONDATAW n = { .cbSize = sizeof n, .hWnd = h, .uID = 1 };
         Shell_NotifyIconW(NIM_DELETE, &n);
@@ -530,6 +569,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE unused, wchar_t *line, int sho
     HWND h = CreateWindowExW(WS_EX_CONTROLPARENT, APP, L"ISTJM: is it blocked, or just down?", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
         CW_USEDEFAULT, CW_USEDEFAULT, MulDiv(680, (int)screen, 96), MulDiv(740, (int)screen, 96), NULL, NULL, instance, NULL);
     if (!h) return 1;
+    RECT at;   /* keep the whole window on small screens */
+    MONITORINFO monitor = { .cbSize = sizeof monitor };
+    GetWindowRect(h, &at);
+    GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &monitor);
+    int height = min(at.bottom - at.top, monitor.rcWork.bottom - monitor.rcWork.top);
+    int top = max(monitor.rcWork.top, min(at.top, monitor.rcWork.bottom - height));
+    SetWindowPos(h, NULL, at.left, top, at.right - at.left, height, SWP_NOZORDER | SWP_NOACTIVATE);
     ShowWindow(h, show);
     SetFocus(target_box);
     MSG m;

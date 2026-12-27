@@ -20,6 +20,9 @@ int engine_start(void);
 const char *parse_target(const wchar_t *text, Target *target);
 void target_text(const Target *target, char *out, size_t size);
 void engine_check(const Target *target, StepFn step, void *context, Answer *answer);
+/* For a site: its IP addresses and who runs the server. For an IP: the names behind it and who runs it.
+   Up to three lines, separated by \r\n. */
+void engine_identify(const Target *target, char *out, size_t size);
 /* "Safaricom, Kenya", or "" if unknown. */
 void engine_network(char *out, size_t size);
 

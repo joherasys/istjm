@@ -14,7 +14,12 @@ Windows app tells you, so you can stop retrying something that will never open.
 | No such site / You are offline / Not sure | As they say. The reason is always shown. |
 
 "Probably" in an answer means strong evidence, not proof. Each step is shown live. **Watch this site** rechecks
-it every 5 minutes while the app runs, and Windows notifies you when the answer changes.
+it every 5 minutes while the app is open or minimised, and Windows notifies you when the answer changes. Closing the
+window closes the app; the list is kept for next time.
+
+**Site to IP and back.** Type a web address and its IP address appears by itself, with who runs the server. Type an IP
+address and the name behind it appears. One IP can hold thousands of sites, so the name may be the server's own or just
+one of them, and some addresses have none. Many sites sit behind a service such as Cloudflare: the IP shown is then that service's.
 
 ## Install
 
@@ -40,7 +45,8 @@ administrator password. The installer is not signed, so Windows may warn about a
 ## What it sends out
 
 The site's name or IP address goes to Cloudflare or Google (address lookup) and to Globalping, only when the site does
-not open normally or answers with an error. Never the rest of a link you paste. ipinfo.io is asked for your provider's name and country. The
+not open normally or answers with an error. Never the rest of a link you paste. ipinfo.io is asked for your provider's name and country, and who runs the server whose IP is shown; that
+lookup starts when you stop typing. The
 watch list stays on your computer. There are no accounts and no tracking.
 
 ## Build

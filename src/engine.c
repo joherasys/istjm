@@ -2,6 +2,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <wincrypt.h>
 #include <winhttp.h>
 #include <iphlpapi.h>
 #include <icmpapi.h>
@@ -109,6 +110,7 @@ typedef struct {
     int status, challenge;
     char *body;                /* always ends with 0; NULL unless reach is REACH_OK */
     wchar_t url[2048], location[2048];
+    wchar_t cert_name[256];    /* only filled in for any_cert requests */
 } Reply;
 
 static void CALLBACK on_secure_failure(HINTERNET h, DWORD_PTR context, DWORD status, void *info, DWORD size) {
@@ -200,6 +202,12 @@ static void fetch(const Request *q, Reply *r) {
     if (!WinHttpQueryOption(request, WINHTTP_OPTION_URL, r->url, &size)) r->url[0] = 0;
     size = sizeof r->location;
     if (!WinHttpQueryHeaders(request, WINHTTP_QUERY_LOCATION, NULL, r->location, &size, NULL)) r->location[0] = 0;
+    PCCERT_CONTEXT cert = NULL;
+    size = sizeof cert;
+    if (q->https && q->any_cert && WinHttpQueryOption(request, WINHTTP_OPTION_SERVER_CERT_CONTEXT, &cert, &size) && cert) {
+        CertGetNameStringW(cert, CERT_NAME_DNS_TYPE, 0, NULL, r->cert_name, 256);
+        CertFreeCertificateContext(cert);
+    }
     wchar_t mitigated[32];
     size = sizeof mitigated;
     r->challenge = WinHttpQueryHeaders(request, WINHTTP_QUERY_CUSTOM, L"cf-mitigated", mitigated, &size, NULL) &&
@@ -374,6 +382,92 @@ void engine_network(char *out, size_t size) {
     AcquireSRWLockShared(&network_lock);
     snprintf(out, size, "%s%s%s", network.isp, network.isp[0] && network.country[0] ? ", " : "", network.country);
     ReleaseSRWLockShared(&network_lock);
+}
+
+/* ---------- site to IP, and IP to site ---------- */
+
+static void add_text(char *out, size_t size, const char *text) {
+    size_t used = strlen(out);
+    if (used < size) snprintf(out + used, size - used, "%s", text);
+}
+
+static void add_owner(const char *ip, char *out, size_t size) {
+    char path[64], country[64];
+    snprintf(path, sizeof path, "/%s/json", ip);
+    Request q = { .host = "ipinfo.io", .path = path, .port = 443, .https = 1, .headers = L"Accept: application/json" };
+    Json *json = fetch_json(&q, NULL);
+    const char *org = json_text(json, "org"), *cc = json_text(json, "country");
+    if (!strncmp(org, "AS", 2) && strchr(org, ' ')) org = strchr(org, ' ') + 1;
+    if (org[0]) {
+        add_text(out, size, "\r\nServer run by: ");
+        add_text(out, size, org);
+        if (strlen(cc) == 2) {
+            country_name(cc, country, sizeof country);
+            add_text(out, size, ", ");
+            add_text(out, size, country);
+        }
+    }
+    json_free(json);
+}
+
+static void identify_site(const Target *t, char *out, size_t size) {
+    struct addrinfo want = { .ai_socktype = SOCK_STREAM }, *list = NULL;
+    char first[16] = "", v4[100] = "", v6[120] = "", ip[64];
+    int four = 0, six = 0;
+    const char *note = "";
+    if (!getaddrinfo(t->host, NULL, &want, &list)) {
+        for (struct addrinfo *i = list; i; i = i->ai_next) {
+            if (i->ai_family == AF_INET && four < 4) {
+                inet_ntop(AF_INET, &((struct sockaddr_in *)i->ai_addr)->sin_addr, ip, sizeof ip);
+                if (!four) snprintf(first, sizeof first, "%s", ip);
+                add_text(v4, sizeof v4, four++ ? ", " : "");
+                add_text(v4, sizeof v4, ip);
+            } else if (i->ai_family == AF_INET6 && six < 2) {
+                inet_ntop(AF_INET6, &((struct sockaddr_in6 *)i->ai_addr)->sin6_addr, ip, sizeof ip);
+                add_text(v6, sizeof v6, six++ ? ", " : "");
+                add_text(v6, sizeof v6, ip);
+            }
+        }
+        freeaddrinfo(list);
+    }
+    if (!four && !six) {
+        Addresses real;
+        true_dns(t->host, &real);
+        for (int i = 0; i < real.count; i++) {
+            add_text(v4, sizeof v4, i ? ", " : "");
+            add_text(v4, sizeof v4, real.ip[i]);
+        }
+        if (real.count) snprintf(first, sizeof first, "%s", real.ip[0]);
+        four = real.count;
+        note = "  (your own DNS did not give this)";
+    }
+    if (!four && !six) { snprintf(out, size, "No IP address found for this name."); return; }
+    snprintf(out, size, "IP address: %s%s", four ? v4 : v6, note);
+    if (four && six) { add_text(out, size, "\r\nIPv6: "); add_text(out, size, v6); }
+    if (first[0]) add_owner(first, out, size);
+}
+
+static void identify_ip(const Target *t, char *out, size_t size) {
+    struct sockaddr_in at = { .sin_family = AF_INET };
+    char name[256] = "", cert[256] = "";
+    inet_pton(AF_INET, t->host, &at.sin_addr);
+    if (getnameinfo((struct sockaddr *)&at, sizeof at, name, sizeof name, NULL, 0, NI_NAMEREQD)) name[0] = 0;
+    if (tcp_connect(t->host, 443, 3000) == REACH_OK) {
+        Request q = { .host = t->host, .path = "/", .port = 443, .https = 1, .any_cert = 1 };
+        Reply r;
+        fetch(&q, &r);
+        WideCharToMultiByte(CP_UTF8, 0, r.cert_name, -1, cert, sizeof cert, NULL, NULL);
+        free(r.body);
+    }
+    if (!strcmp(cert, t->host)) cert[0] = 0;   /* a certificate for the bare address names nothing new */
+    snprintf(out, size, "%s%s", name[0] ? "Server name: " : cert[0] ? "Server name: none registered" : "No name found for this IP address.", name);
+    if (cert[0]) { add_text(out, size, "\r\nWebsite on it: "); add_text(out, size, strncmp(cert, "*.", 2) ? cert : cert + 2); }
+    add_owner(t->host, out, size);
+}
+
+void engine_identify(const Target *t, char *out, size_t size) {
+    out[0] = 0;
+    if (t->is_ip) identify_ip(t, out, size); else identify_site(t, out, size);
 }
 
 /* ---------- testers elsewhere (Globalping) ---------- */
